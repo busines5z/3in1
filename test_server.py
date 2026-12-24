@@ -1,4 +1,5 @@
 import json
+import base64
 import os
 import tempfile
 import threading
@@ -122,6 +123,70 @@ class BackendTests(unittest.TestCase):
             "password": "secure-second-password-2026",
         })
         self.assertEqual(status, 409)
+
+    def test_expanded_catalog_is_shared_and_backfills_missing_items(self):
+        _, owner_cookie = self.bootstrap()
+        status, catalog, _ = self.request("GET", "/api/items", cookie=owner_cookie)
+        self.assertEqual(status, 200)
+        self.assertGreaterEqual(len(catalog["items"]), 100)
+        self.assertIn("Kusen kayu jati", {item["n"] for item in catalog["items"]})
+        newest_id = server.ITEMS[-1][0]
+        db_path = server.STORE.path
+        with server.STORE.connect() as db:
+            db.execute("DELETE FROM items WHERE team_id=1 AND id=?", (newest_id,))
+        server.STORE = server.Store(db_path)
+        status, migrated, _ = self.request("GET", "/api/items", cookie=owner_cookie)
+        self.assertEqual(status, 200)
+        self.assertIn(newest_id, {item["id"] for item in migrated["items"]})
+
+    def test_team_feed_uploads_media_and_shares_likes_and_comments(self):
+        _, owner_cookie = self.bootstrap()
+        status, invite, _ = self.request("POST", "/api/invites", {
+            "role": "supplier", "days": 7
+        }, owner_cookie)
+        self.assertEqual(status, 201)
+        status, _, headers = self.request("POST", "/api/register", {
+            "invite": invite["invite"], "name": "Supplier", "email": "feed@example.test",
+            "password": "secure-feed-password-2026",
+        })
+        self.assertEqual(status, 201)
+        supplier_cookie = headers["Set-Cookie"].split(";", 1)[0]
+        image = base64.b64encode(
+            b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01"
+            b"\x08\x06\x00\x00\x00\x1f\x15\xc4\x89"
+        ).decode()
+        status, posted, _ = self.request("POST", "/api/posts", {
+            "kind": "foto", "project": "Rumah Tim", "caption": "Pekerjaan pondasi dimulai.",
+            "media_type": "image/png", "media": image,
+        }, owner_cookie)
+        self.assertEqual(status, 201)
+        post = posted["posts"][0]
+        self.assertEqual(post["author"], "Owner")
+        status, supplier_posts, _ = self.request("GET", "/api/posts", cookie=supplier_cookie)
+        self.assertEqual(status, 200)
+        self.assertEqual(supplier_posts["posts"][0]["id"], post["id"])
+        status, liked, _ = self.request(
+            "POST", f"/api/posts/{post['id']}/likes", {}, supplier_cookie
+        )
+        self.assertEqual(status, 200)
+        self.assertTrue(liked["posts"][0]["liked"])
+        status, commented, _ = self.request(
+            "POST", f"/api/posts/{post['id']}/comments",
+            {"text": "Siap, kami pantau progresnya."}, supplier_cookie
+        )
+        self.assertEqual(status, 201)
+        self.assertEqual(commented["posts"][0]["comments"][0]["author"], "Supplier")
+        status, owner_posts, _ = self.request("GET", "/api/posts", cookie=owner_cookie)
+        self.assertEqual(status, 200)
+        self.assertEqual(owner_posts["posts"][0]["likes"], 1)
+        self.assertFalse(owner_posts["posts"][0]["liked"])
+        media_response = urlopen(Request(
+            self.base + post["media_url"], headers={"Cookie": owner_cookie}
+        ))
+        self.assertEqual(media_response.headers["Content-Type"], "image/png")
+        self.assertTrue(media_response.read().startswith(b"\x89PNG"))
+        status, _, _ = self.request("GET", "/api/posts")
+        self.assertEqual(status, 401)
 
     def test_static_site_hides_server_files_and_sets_security_headers(self):
         response = urlopen(self.base + "/")
