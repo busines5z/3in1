@@ -1,0 +1,21 @@
+services:
+  - type: web
+    name: konstruksi-3in1
+    runtime: python
+    plan: starter
+    region: singapore
+    buildCommand: python -m compileall -q server.py
+    startCommand: python server.py
+    healthCheckPath: /api/status
+    autoDeploy: true
+    disk:
+      name: k3i-data
+      mountPath: /var/data
+      sizeGB: 1
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.12.3
+      - key: K3I_DB_PATH
+        value: /var/data/konstruksi.sqlite3
+      - key: K3I_SETUP_TOKEN
+        generateValue: true
